@@ -3251,7 +3251,7 @@ async function handleCommand(i: ChatInputCommandInteraction) {
   }
 
   if (commandName === "level" || commandName === "levels") {
-    await i.reply({ content: "Levels is currently disabled.", flags: 64 });
+    await i.reply({ content: "Levels are currently disabled. You can use /levels on arcane bot.", flags: 64 });
     return;
     /*
     const target = i.options.getUser("user", false) ?? user;
