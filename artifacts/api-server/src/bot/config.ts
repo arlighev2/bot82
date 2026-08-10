@@ -12,11 +12,29 @@ export const OWNER_ID = "1491457883219693720";
 // ── Roles ─────────────────────────────────────────────────────────────────────
 export const OWNER_ROLE_ID      = "1510677679693631627";
 export const CO_OWNER_ROLE_ID   = "1532049305366433812";
-export const BUILD_TICKET_ROLE_ID    = "1513601070754955465";
-export const GIVEAWAY_ROLE_ID        = "1532426450802839662";
-export const GENERAL_TICKET_ROLE_ID  = "1513597539566354502";
-export const SKELLY_TICKET_ROLE_ID   = "1513602359568367867";
-export const MODLOG_STAFF_ROLE_ID    = "1532426450802839662";
+export const TICKET_STAFF_ROLE_ID    = "1513597539566354502";
+export const TRIAL_STAFF_ROLE_ID     = "1532426450802839662";
+export const STAFF_ROLE_ID           = "1532426153795518554";
+export const HELPER_ROLE_ID          = "1513594286283685908";
+export const SR_HELPER_ROLE_ID       = "1513593799262343178";
+export const MODERATOR_ROLE_ID       = "1510677679693631621";
+export const TRIAL_BUILDER_ROLE_ID   = "1513601070754955465";
+export const BUILDER_ROLE_ID         = "1510677679693631619";
+export const SENIOR_BUILDER_ROLE_ID  = "1532662247581814954";
+export const DIG_TICKET_ROLE_ID      = "1534034317053792397";
+
+// The spawner role ID was already configured in the project; keep using it for
+// spawner-ticket access because no replacement ID was included in the update.
+export const SPAWNER_TICKET_ROLE_ID  = "1513602359568367867";
+
+// Backwards-compatible aliases used by older ticket and task code.
+export const BUILD_TICKET_ROLE_ID    = TRIAL_BUILDER_ROLE_ID;
+// Giveaway management is restricted to admins; Trial Staff only has message
+// deletion access and must not inherit this permission.
+export const GIVEAWAY_ROLE_ID        = "";
+export const GENERAL_TICKET_ROLE_ID  = TICKET_STAFF_ROLE_ID;
+export const SKELLY_TICKET_ROLE_ID   = SPAWNER_TICKET_ROLE_ID;
+export const MODLOG_STAFF_ROLE_ID    = STAFF_ROLE_ID;
 
 // ── Channels ──────────────────────────────────────────────────────────────────
 export const TICKET_LOG_CHANNEL_ID        = "1533937646089535589";
@@ -52,25 +70,16 @@ export const SKELLY_PRICES_CHANNEL_ID = "1532438339293151407";
 
 // ── Role arrays ───────────────────────────────────────────────────────────────
 export const MOD_ROLE_IDS: string[] = [
-  "1513594286283685908",
-  "1513593799262343178",
-  "1510677679693631621",
-  "1533140475832172624",
-  "1510677679693631620",
-  "1532049305366433812",
+  HELPER_ROLE_ID,
+  SR_HELPER_ROLE_ID,
+  MODERATOR_ROLE_ID,
 ];
 
 export const STAFF_ROLE_IDS: string[] = [
-  "1513597539566354502",
-  "1532426450802839662",
-  "1532426153795518554",
-  "1513594286283685908",
-  "1513593799262343178",
-  "1533140475832172624",
-  "1510677679693631621",
-  "1510677679693631620",
-  "1532049305366433812",
-  "1510677679693631627",
+  STAFF_ROLE_ID,
+  HELPER_ROLE_ID,
+  SR_HELPER_ROLE_ID,
+  MODERATOR_ROLE_ID,
 ];
 
 // ── Colors ────────────────────────────────────────────────────────────────────

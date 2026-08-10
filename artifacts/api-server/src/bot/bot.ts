@@ -69,6 +69,17 @@ import {
   SKELLY_CATEGORY,
   GENERAL_TICKET_ROLE_ID,
   SKELLY_TICKET_ROLE_ID,
+  TICKET_STAFF_ROLE_ID,
+  TRIAL_STAFF_ROLE_ID,
+  STAFF_ROLE_ID,
+  HELPER_ROLE_ID,
+  SR_HELPER_ROLE_ID,
+  MODERATOR_ROLE_ID,
+  TRIAL_BUILDER_ROLE_ID,
+  BUILDER_ROLE_ID,
+  SENIOR_BUILDER_ROLE_ID,
+  DIG_TICKET_ROLE_ID,
+  SPAWNER_TICKET_ROLE_ID,
   OWNER_ROLE_ID,
   STAFF_APP_RESPONSES_CHANNEL_ID,
   BUILD_APP_RESPONSES_CHANNEL_ID,
@@ -174,7 +185,7 @@ async function applyProgressivePunishment(
   guild: import("discord.js").Guild,
   userId: string,
   reason: string,
-  logChannelId: string,
+  _logChannelId: string,
   violationType: string,
   snippet: string,
 ) {
@@ -190,7 +201,7 @@ async function applyProgressivePunishment(
   const user   = member?.user ?? null;
 
   // --- Log to unified mod log channel ---
-  const logCh = await getLogChannel(guild, logChannelId);
+  const logCh = await getLogChannel(guild, MOD_LOG_CHANNEL_ID);
   if (logCh) {
     const colors = [0xffa500, 0xf0a000, 0xe06000, 0xed4245, 0xed4245];
     const embed = new EmbedBuilder()
@@ -1353,19 +1364,14 @@ export function createBotClient(): Client | null {
     })();
   });
 
-  // ── Mod-log deletion guard ───────────────────────────────────────────────────
-  // When any message is deleted from the automod log channel, immediately restore
-  // it and ping the person who deleted it. Nobody — including owners — can wipe
-  // mod-log entries permanently.
+  // ── Unified message deletion logging ─────────────────────────────────────────
+  // Every deleted message is reported to the configured moderator log channel.
   const PROTECTED_LOG_CHANNELS = new Set([MOD_LOG_CHANNEL_ID, SPAM_LOG_CHANNEL_ID]);
 
   client.on("messageDelete", (msg) => {
     void (async () => {
-      if (!PROTECTED_LOG_CHANNELS.has(msg.channelId)) return;
       const guild = msg.guild;
       if (!guild) return;
-      // Don't react to the bot's own bulk-delete (e.g. /purge in log channel)
-      // but DO react to individual manual deletions.
 
       // Attempt to identify who deleted the message via audit log
       await new Promise((r) => setTimeout(r, 1000)); // brief delay for audit log propagation
@@ -1377,26 +1383,47 @@ export function createBotClient(): Client | null {
       );
       const deleterId = entry?.executor?.id;
 
+      const channelLabel = `<#${msg.channelId}>`;
+      await logModerationAction(
+        guild,
+        "Message Deleted",
+        [
+          { name: "Author", value: msg.author ? `<@${msg.author.id}>` : "Unknown", inline: true },
+          { name: "Deleted By", value: deleterId ? `<@${deleterId}>` : "Unknown", inline: true },
+          { name: "Channel", value: channelLabel, inline: true },
+          { name: "Content", value: msg.content?.slice(0, 1024) || "(no text content)" },
+        ],
+        WARNING_COLOR,
+      );
+
+      // Keep the existing protection for moderator and spam logs: restore
+      // deleted entries after logging them.
+      if (!PROTECTED_LOG_CHANNELS.has(msg.channelId)) return;
       const logCh = guild.channels.cache.get(msg.channelId) as TextChannel | null;
-      if (!logCh) return;
-
-      const alertLine = deleterId
-        ? `⚠️ **MODERATOR <@${deleterId}> HAS DELETED A MODLOG ENTRY.** The message has been restored below.`
-        : `⚠️ **A MODLOG ENTRY WAS DELETED.** The message has been restored below.`;
-
-      // Rebuild the message — partial messages may not have content/embeds
-      if (msg.partial) {
-        await logCh.send({ content: alertLine }).catch(() => {});
-        return;
-      }
-
-      const restoredEmbeds = msg.embeds.length > 0 ? msg.embeds.slice(0, 10) : [];
-      const restoredFiles = msg.attachments.map((a) => a.url);
-
+      if (!logCh || msg.partial) return;
       await logCh.send({
-        content: alertLine + (msg.content ? `\n${msg.content}` : ""),
-        embeds: restoredEmbeds,
+        content: `A moderator log entry was deleted by ${deleterId ? `<@${deleterId}>` : "an unknown user"}.\n${msg.content ?? ""}`,
+        embeds: msg.embeds.slice(0, 10),
       }).catch(() => {});
+    })();
+  });
+
+  client.on("messageDeleteBulk", (messages, channel) => {
+    void (async () => {
+      const guild = channel.guild;
+      if (!guild) return;
+      const sample = messages.first();
+      await logModerationAction(
+        guild,
+        "Messages Purged",
+        [
+          { name: "Deleted By", value: "Unknown (bulk-delete audit log unavailable)", inline: true },
+          { name: "Channel", value: `<#${channel.id}>`, inline: true },
+          { name: "Count", value: String(messages.size), inline: true },
+          { name: "Sample Content", value: sample?.content?.slice(0, 1024) || "(no text content)" },
+        ],
+        WARNING_COLOR,
+      );
     })();
   });
 
@@ -1968,7 +1995,7 @@ function isCoOwner(m: GuildMember) {
   return (CO_OWNER_IDS.includes(m.id) || m.roles.cache.has(CO_OWNER_ROLE_ID)) && !isOwner(m.id);
 }
 function isOwnerOrCoOwner(m: GuildMember) {
-  return isSuperAdmin(m.id) || isOwner(m.id) || m.roles.cache.has(OWNER_ROLE_ID) || isCoOwner(m) || hasRoleNamed(m, "sr.admin", "admin");
+  return isSuperAdmin(m.id) || isOwner(m.id) || m.roles.cache.has(OWNER_ROLE_ID) || isCoOwner(m) || hasRoleNamed(m, "sr.admin");
 }
 function normalizedRoleName(name: string) {
   return name.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -1978,72 +2005,103 @@ function hasRoleNamed(m: GuildMember, ...names: string[]) {
   return m.roles.cache.some((role) => wanted.includes(normalizedRoleName(role.name)));
 }
 function isTicketStaff(m: GuildMember) {
-  return hasRoleNamed(m, "ticket staff", "ticketstaff");
+  return m.roles.cache.has(TICKET_STAFF_ROLE_ID) || hasRoleNamed(m, "ticket staff", "ticketstaff");
 }
 function isBuilder(m: GuildMember) {
-  return m.roles.cache.has(BUILD_TICKET_ROLE_ID) || hasRoleNamed(m, "trial builder", "builder", "sr builder");
+  return (
+    m.roles.cache.has(TRIAL_BUILDER_ROLE_ID)
+    || m.roles.cache.has(BUILDER_ROLE_ID)
+    || m.roles.cache.has(SENIOR_BUILDER_ROLE_ID)
+    || hasRoleNamed(m, "trial builder", "builder", "sr builder", "senior builder")
+  );
 }
 function isAdmin(m: GuildMember) {
   return isSuperAdmin(m.id)
     || isOwnerOrCoOwner(m)
     || m.permissions.has(PermissionFlagsBits.Administrator)
-    || hasRoleNamed(m, "sr.admin", "admin");
+    || hasRoleNamed(m, "sr.admin");
 }
 function isStaff(m: GuildMember) {
   return isAdmin(m)
-    || hasRoleNamed(m, "staff", "helper", "sr helper", "moderator", "head moderator", "sr moderator")
-    || STAFF_ROLE_IDS.some((id) => m.roles.cache.has(id));
+    || m.roles.cache.has(STAFF_ROLE_ID)
+    || m.roles.cache.has(HELPER_ROLE_ID)
+    || m.roles.cache.has(SR_HELPER_ROLE_ID)
+    || m.roles.cache.has(MODERATOR_ROLE_ID)
+    || hasRoleNamed(m, "staff", "helper", "sr helper", "moderator");
 }
 function isMod(m: GuildMember) {
   return isAdmin(m)
-    || hasRoleNamed(m, "helper", "sr helper", "moderator", "head moderator", "sr moderator")
-    || MOD_ROLE_IDS.some((id) => m.roles.cache.has(id));
+    || m.roles.cache.has(HELPER_ROLE_ID)
+    || m.roles.cache.has(SR_HELPER_ROLE_ID)
+    || m.roles.cache.has(MODERATOR_ROLE_ID)
+    || hasRoleNamed(m, "helper", "sr helper", "moderator");
 }
 // Moderator (Mod 3) and above — can view other staff members' tasks
 function isModeratorOrAbove(m: GuildMember) {
   return isAdmin(m)
-    || hasRoleNamed(m, "moderator", "head moderator", "sr moderator")
-    || MOD_ROLE_IDS.slice(2).some((id) => m.roles.cache.has(id));
+    || m.roles.cache.has(MODERATOR_ROLE_ID)
+    || hasRoleNamed(m, "moderator");
 }
 function canWarnOrMute(m: GuildMember) {
   return isAdmin(m)
-    || hasRoleNamed(m, "helper", "sr helper", "moderator", "head moderator", "sr moderator")
-    || MOD_ROLE_IDS.some((id) => m.roles.cache.has(id));
+    || m.roles.cache.has(HELPER_ROLE_ID)
+    || m.roles.cache.has(SR_HELPER_ROLE_ID)
+    || m.roles.cache.has(MODERATOR_ROLE_ID)
+    || hasRoleNamed(m, "helper", "sr helper", "moderator");
 }
 function canKickOrBan(m: GuildMember) {
   return isAdmin(m)
-    || hasRoleNamed(m, "moderator", "head moderator", "sr moderator")
-    || MOD_ROLE_IDS.slice(2).some((id) => m.roles.cache.has(id));
+    || m.roles.cache.has(SR_HELPER_ROLE_ID)
+    || m.roles.cache.has(MODERATOR_ROLE_ID)
+    || hasRoleNamed(m, "sr helper", "moderator");
+}
+function canBan(m: GuildMember) {
+  return isAdmin(m)
+    || m.roles.cache.has(MODERATOR_ROLE_ID)
+    || hasRoleNamed(m, "moderator");
 }
 function canPurge(m: GuildMember) {
   return isAdmin(m)
-    || hasRoleNamed(m, "staff", "moderator", "head moderator", "sr moderator")
-    || STAFF_ROLE_IDS.slice(0, 2).some((id) => m.roles.cache.has(id));
+    || m.roles.cache.has(STAFF_ROLE_ID)
+    || m.roles.cache.has(HELPER_ROLE_ID)
+    || m.roles.cache.has(SR_HELPER_ROLE_ID)
+    || m.roles.cache.has(MODERATOR_ROLE_ID)
+    || hasRoleNamed(m, "staff", "helper", "sr helper", "moderator");
+}
+function roleIdsByName(guild: Guild, ...names: string[]) {
+  const wanted = names.map(normalizedRoleName);
+  return [...guild.roles.cache.values()]
+    .filter((role) => wanted.includes(normalizedRoleName(role.name)))
+    .map((role) => role.id);
 }
 function ticketRoleIds(guild: Guild, categoryId: string) {
   const ids = new Set<string>();
-  for (const role of guild.roles.cache.values()) {
-    const n = normalizedRoleName(role.name);
-    if (n === "ticketstaff") ids.add(role.id);
-    const general = ["staff", "helper", "srhelper", "moderator", "headmoderator", "srmoderator", "sradmin", "admin"].includes(n);
-    const builder = ["trialbuilder", "builder", "srbuilder"].includes(n);
-    if (n === "ticketstaff") continue;
-    if (categoryId === "buy-farms" || categoryId === "build" || categoryId === "digging") {
-      if (builder) ids.add(role.id);
-    } else if (categoryId === "skellys") {
-      // Spawner tickets are handled by Ticket Staff only.
-      continue;
-    } else if (general) {
-      ids.add(role.id);
+  const addExisting = (...roleIds: string[]) => {
+    for (const id of roleIds) if (guild.roles.cache.has(id)) ids.add(id);
+  };
+  const adminRoleIds = [
+    OWNER_ROLE_ID,
+    CO_OWNER_ROLE_ID,
+    ...roleIdsByName(guild, "sr.admin"),
+  ];
+
+  if (categoryId === "buy-farms" || categoryId === "build") {
+    addExisting(TRIAL_BUILDER_ROLE_ID, BUILDER_ROLE_ID, SENIOR_BUILDER_ROLE_ID, ...adminRoleIds);
+  } else if (categoryId === "skellys") {
+    addExisting(SPAWNER_TICKET_ROLE_ID, ...roleIdsByName(guild, "spawner"), ...adminRoleIds);
+  } else {
+    // Ticket Staff and Staff+ can access every non-build, non-spawner ticket.
+    addExisting(
+      TICKET_STAFF_ROLE_ID,
+      STAFF_ROLE_ID,
+      HELPER_ROLE_ID,
+      SR_HELPER_ROLE_ID,
+      MODERATOR_ROLE_ID,
+      ...adminRoleIds,
+    );
+    if (categoryId === "digging") {
+      addExisting(DIG_TICKET_ROLE_ID, ...roleIdsByName(guild, "dig", "dig staff", "digging"));
     }
-  }
-  // Preserve configured IDs while role names are being corrected in Discord.
-  // Ticket Staff can see every ticket type, including build and spawner tickets.
-  for (const role of guild.roles.cache.values()) {
-    if (normalizedRoleName(role.name) === "ticketstaff") ids.add(role.id);
-  }
-  if (categoryId === "buy-farms" || categoryId === "build" || categoryId === "digging") {
-    for (const id of [BUILD_TICKET_ROLE_ID]) if (guild.roles.cache.has(id)) ids.add(id);
   }
   return [...ids].filter((id) => id !== guild.roles.everyone.id);
 }
@@ -2066,7 +2124,10 @@ function canUseModLog(m: GuildMember) {
   return isSuperAdmin(m.id) || isStaff(m) || m.roles.cache.has(MODLOG_STAFF_ROLE_ID);
 }
 function canManageGiveaway(m: GuildMember) {
-  return isSuperAdmin(m.id) || isOwnerOrCoOwner(m) || m.roles.cache.has(GIVEAWAY_ROLE_ID);
+  return isAdmin(m);
+}
+function canAccessTicketCategory(m: GuildMember, categoryId: string) {
+  return isAdmin(m) || ticketRoleIds(m.guild, categoryId).some((id) => m.roles.cache.has(id));
 }
 
 async function getLogChannel(guild: Guild, channelId: string): Promise<TextChannel | undefined> {
@@ -2092,6 +2153,19 @@ async function logToChannel(guild: Guild, channelId: string, embed: EmbedBuilder
   await ch.send({ embeds: [embed] }).catch((err) => {
     logger.warn({ guild: guild.name, channelId, err }, "Failed to send log embed");
   });
+}
+
+async function logModerationAction(
+  guild: Guild,
+  title: string,
+  fields: { name: string; value: string; inline?: boolean }[],
+  color = BOT_COLOR,
+) {
+  await logToChannel(
+    guild,
+    MOD_LOG_CHANNEL_ID,
+    new EmbedBuilder().setColor(color).setTitle(title).addFields(fields).setTimestamp(),
+  );
 }
 
 async function closeTicket(
@@ -2508,6 +2582,12 @@ async function handleCommand(i: ChatInputCommandInteraction) {
       )
       .setTimestamp();
     await i.reply({ embeds: [warnEmbed] });
+    await logModerationAction(guild, "Warning Issued", [
+      { name: "User", value: `<@${target.id}>`, inline: true },
+      { name: "Moderator", value: `<@${user.id}>`, inline: true },
+      { name: "Warnings", value: `${count} / 5`, inline: true },
+      { name: "Reason", value: reason },
+    ], WARNING_COLOR);
     target.send({ embeds: [warnDmEmbed(reason, count, guild?.name ?? "bluqoyt")] }).catch(() => {});
     if (count >= 5) {
       const m = guild.members.cache.get(target.id);
@@ -2746,11 +2826,16 @@ async function handleCommand(i: ChatInputCommandInteraction) {
     if (!i.deferred && !i.replied) await i.deferReply();
     await m.kick(reason);
     await i.editReply({ embeds: [new EmbedBuilder().setColor(WARNING_COLOR).setTitle("Member Kicked").addFields({ name: "User", value: `<@${target.id}>`, inline: true }, { name: "Moderator", value: `<@${user.id}>`, inline: true }, { name: "Reason", value: reason }).setTimestamp()] });
+    await logModerationAction(guild, "Member Kicked", [
+      { name: "User", value: `<@${target.id}>`, inline: true },
+      { name: "Moderator", value: `<@${user.id}>`, inline: true },
+      { name: "Reason", value: reason },
+    ], WARNING_COLOR);
     return;
   }
 
   if (commandName === "ban") {
-    if (!canKickOrBan(i.member as GuildMember)) {
+    if (!canBan(i.member as GuildMember)) {
       await i.reply({ embeds: [errEmbed("Staff only.")], flags: 64 }); return;
     }
     if (!guild) return;
@@ -2761,6 +2846,11 @@ async function handleCommand(i: ChatInputCommandInteraction) {
     if (!i.deferred && !i.replied) await i.deferReply();
     await guild.members.ban(target.id, { reason });
     await i.editReply({ embeds: [new EmbedBuilder().setColor(ERROR_COLOR).setTitle("Member Banned").addFields({ name: "User", value: `<@${target.id}>`, inline: true }, { name: "Moderator", value: `<@${user.id}>`, inline: true }, { name: "Reason", value: reason }).setTimestamp()] });
+    await logModerationAction(guild, "Member Banned", [
+      { name: "User", value: `<@${target.id}>`, inline: true },
+      { name: "Moderator", value: `<@${user.id}>`, inline: true },
+      { name: "Reason", value: reason },
+    ], ERROR_COLOR);
     return;
   }
 
@@ -2799,6 +2889,12 @@ async function handleCommand(i: ChatInputCommandInteraction) {
         )
         .setTimestamp()],
     });
+    await logModerationAction(guild, "Member Muted", [
+      { name: "User", value: `<@${target.id}>`, inline: true },
+      { name: "Moderator", value: `<@${user.id}>`, inline: true },
+      { name: "Duration", value: durationInput, inline: true },
+      { name: "Reason", value: reason },
+    ], ERROR_COLOR);
     if (warnCount >= 5 && m.bannable) {
       await m.ban({ reason: "Auto-ban: 5 warnings" }).catch(() => {});
     }
@@ -2832,6 +2928,11 @@ async function handleCommand(i: ChatInputCommandInteraction) {
         )
         .setTimestamp()],
     });
+    await logModerationAction(guild, "Member Unmuted", [
+      { name: "User", value: `<@${target.id}>`, inline: true },
+      { name: "Moderator", value: `<@${user.id}>`, inline: true },
+      { name: "Reason", value: reason },
+    ], SUCCESS_COLOR);
     return;
   }
 
@@ -3206,6 +3307,11 @@ async function handleCommand(i: ChatInputCommandInteraction) {
     const fetched = await (channel as TextChannel).messages.fetch({ limit: amount });
     const deleted = await (channel as TextChannel).bulkDelete(fetched, true).catch(() => null);
     const count = deleted?.size ?? 0;
+    await logModerationAction(guild, "Messages Purged", [
+      { name: "Deleted By", value: `<@${user.id}>`, inline: true },
+      { name: "Channel", value: `<#${channel.id}>`, inline: true },
+      { name: "Count", value: String(count), inline: true },
+    ], WARNING_COLOR);
     const confirm = await (channel as TextChannel).send({
       embeds: [new EmbedBuilder().setColor(SUCCESS_COLOR)
         .setDescription(`🗑️ ${count} message${count !== 1 ? "s were" : " was"} removed.`)
@@ -3993,6 +4099,7 @@ async function handleButton(i: ButtonInteraction) {
       topic: `Giveaway Claim | ${gw.prize} | ${user.tag}`,
       permissionOverwrites: [
         { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+        ...ticketStaffOverwrites(guild, "giveaway-claim"),
         {
           id: user.id,
           allow: [
@@ -4349,7 +4456,7 @@ async function handleButton(i: ButtonInteraction) {
     const gwId = customId.slice("giveaway_paid_".length);
     if (!guild || !i.channel) return;
     const member = i.member as GuildMember;
-    if (!isStaff(member)) {
+    if (!canAccessTicketCategory(member, "giveaway-claim")) {
       await i.reply({ embeds: [errEmbed("Only staff can mark a giveaway as paid.")], flags: 64 });
       return;
     }
@@ -4456,7 +4563,10 @@ async function handleButton(i: ButtonInteraction) {
     const ticket = storage.getTicket(ticketChannelId);
     if (!ticket) { await i.reply({ embeds: [errEmbed("This ticket no longer exists.")], flags: 64 }); return; }
     const member = i.member as GuildMember;
-    if (!isMod(member)) { await i.reply({ embeds: [errEmbed("You do not have the required moderator role.")], flags: 64 }); return; }
+    if (!canAccessTicketCategory(member, ticket.categoryId)) {
+      await i.reply({ embeds: [errEmbed("You do not have access to this ticket category.")], flags: 64 });
+      return;
+    }
 
     const ticketCh = guild.channels.cache.get(ticketChannelId) as TextChannel | undefined;
     if (!ticketCh) { await i.reply({ embeds: [errEmbed("Ticket channel not found.")], flags: 64 }); return; }
@@ -4651,6 +4761,7 @@ async function handleButton(i: ButtonInteraction) {
       topic: `Partnership Ticket | ${user.tag}`,
       permissionOverwrites: [
         { id: guild.roles.everyone.id,  deny: [PermissionFlagsBits.ViewChannel] },
+        ...ticketStaffOverwrites(guild, "partnership"),
         { id: user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles] },
         { id: guild.members.me!.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageMessages] },
       ],
@@ -4726,10 +4837,9 @@ async function handleButton(i: ButtonInteraction) {
     const ticket = storage.getTicket(i.channel.id);
     if (!ticket) { await i.reply({ embeds: [errEmbed("Not a ticket channel.")], flags: 64 }); return; }
     const member = i.member as GuildMember;
-    const isFarmBuilder = ticket.categoryId === "buy-farms" && member.roles.cache.has(BUILD_TICKET_ROLE_ID);
-    const isSkellyStaff = ticket.categoryId === "skellys" && member.roles.cache.has(SKELLY_TICKET_ROLE_ID);
-    const isGeneralStaff = !["skellys", "buy-farms", "digging"].includes(ticket.categoryId) && member.roles.cache.has(GENERAL_TICKET_ROLE_ID);
-    if (!isStaff(member) && !isFarmBuilder && !isSkellyStaff && !isGeneralStaff) {
+    const canClaimDigging = ticket.categoryId === "digging"
+      && (member.roles.cache.has(DIG_TICKET_ROLE_ID) || hasRoleNamed(member, "dig", "dig staff", "digging"));
+    if (!canAccessTicketCategory(member, ticket.categoryId) && !canClaimDigging) {
       await i.reply({ embeds: [errEmbed("You don't have permission to claim this ticket.")], flags: 64 }); return;
     }
     if (ticket.claimedById && !isOwner(user.id)) {
@@ -5813,6 +5923,7 @@ async function handleModal(i: ModalSubmitInteraction) {
       topic: `Digging Ticket ${ticketTag(ticketNum)} | ${user.tag}`,
       permissionOverwrites: [
         { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+        ...ticketStaffOverwrites(guild, "digging"),
         { id: user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks] },
         { id: guild.members.me!.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageMessages] },
       ],
@@ -5888,6 +5999,7 @@ async function handleModal(i: ModalSubmitInteraction) {
       topic: `Ticket ${ticketTag(ticketNum)} | Buy Farms | ${user.tag}`,
       permissionOverwrites: [
         { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+        ...ticketStaffOverwrites(guild, "buy-farms"),
         {
           id: user.id,
           allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks],
@@ -6065,6 +6177,7 @@ async function handleModal(i: ModalSubmitInteraction) {
       topic: `Ticket ${ticketTag(ticketNum)} | ${isBuying ? "Buying" : "Selling"} Spawners | ${user.tag}`,
       permissionOverwrites: [
         { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+        ...ticketStaffOverwrites(guild, "skellys"),
         {
           id: user.id,
           allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks],
@@ -6328,6 +6441,7 @@ async function handleTicketCreate(
 
   const overwrites: import("discord.js").OverwriteResolvable[] = [
     { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+    ...ticketStaffOverwrites(guild, categoryId),
     {
       id: user.id,
       allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks],
